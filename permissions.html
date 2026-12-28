@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vox — Enable Microphone Access</title>
+  <link rel="stylesheet" href="permissions.css" />
+</head>
+<body>
+  <main class="perm-page">
+    <section class="perm-card">
+      <div class="perm-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <span>Vox — Voice to Gemini Chatbot</span>
+      </div>
+
+      <div class="perm-icon" id="perm-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
+      </div>
+
+      <h1 id="perm-title">Enable microphone access</h1>
+      <p id="perm-subtitle" class="perm-subtitle">
+        Chrome requires microphone permission in a browser tab once before Vox can record audio inside the Side Panel.
+      </p>
+
+      <div class="perm-status-pill" id="perm-status-pill">Checking current status…</div>
+
+      <div class="perm-actions">
+        <button type="button" id="grant-btn" class="primary-btn">Allow Microphone</button>
+        <button type="button" id="close-tab-btn" class="secondary-btn hidden">Return to Side Panel (Close Tab)</button>
+      </div>
+
+      <div class="perm-help hidden" id="perm-help">
+        <strong>Permission was blocked by Chrome</strong>
+        <ol>
+          <li>Click the site settings / tune icon on the left side of Chrome's address bar.</li>
+          <li>Set <strong>Microphone</strong> to <strong>Allow</strong>.</li>
+          <li>Click <strong>Allow Microphone</strong> above to confirm.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="permissions.js"></script>
+</body>
+</html>

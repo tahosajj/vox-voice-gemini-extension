@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vox — Voice to Gemini Chatbot</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- Top Studio Header -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <h1 class="brand-title">Vox</h1>
+        <div class="model-pill-wrap">
+          <select id="quick-model-select" class="model-pill" aria-label="Active Gemini model">
+            <option value="gemini-helium">Helium</option>
+            <option value="gemini-3.5-flash-lite">Flash-Lite</option>
+            <option value="gemini-4-neon">4 Neon</option>
+            <option value="gemini-4-carbon">4 Carbon</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" id="history-btn" class="icon-btn" title="Conversation history" aria-label="Conversation history">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+        </button>
+        <button type="button" id="new-chat-btn" class="icon-btn" title="New conversation" aria-label="New conversation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14" />
+            <path d="M5 12h14" />
+          </svg>
+        </button>
+        <button type="button" id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14" />
+            <line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" />
+            <line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="1" y1="14" x2="7" y2="14" />
+            <line x1="9" y1="8" x2="15" y2="8" />
+            <line x1="17" y1="16" x2="23" y2="16" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Scrollable Chat Region -->
+    <main class="chat-scroll" id="chat-scroll">
+      <!-- Empty / Onboarding State -->
+      <section class="empty-state" id="empty-state">
+        <div class="empty-hero">
+          <div class="hero-emblem" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </div>
+          <h2>Speak naturally.<br />Get instant answers.</h2>
+          <p class="empty-subtitle">
+            Record voice prompts straight from Chrome's side panel with Gemini multimodal understanding and smart transcription.
+          </p>
+        </div>
+
+        <!-- Inline API Key Setup Card (shown when API key missing) -->
+        <div class="setup-card hidden" id="api-setup-card">
+          <div class="setup-card-header">
+            <span class="setup-title">Connect your Gemini API key</span>
+          </div>
+          <p class="setup-desc">
+            Your key stays stored locally in Chrome and connects directly to Google's Gemini API.
+          </p>
+          <div class="key-input-row">
+            <input
+              type="password"
+              id="inline-api-key"
+              class="text-input"
+              placeholder="Paste AIza... key"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" id="inline-save-key-btn" class="primary-btn">Save</button>
+          </div>
+          <div class="setup-footer">
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="text-link">
+              Get an API key in Google AI Studio &rarr;
+            </a>
+            <span id="inline-key-status" class="inline-status" aria-live="polite"></span>
+          </div>
+        </div>
+
+        <!-- Inline Microphone Permission Card (shown if permission denied/needed) -->
+        <div class="setup-card warning-card hidden" id="mic-setup-card">
+          <div class="setup-card-header">
+            <span class="setup-title">Microphone access needed</span>
+          </div>
+          <p class="setup-desc">
+            Chrome requires microphone permission in an extension tab before recording from the side panel.
+          </p>
+          <button type="button" id="open-mic-setup-btn" class="primary-btn full-width">
+            Grant Microphone Permission
+          </button>
+        </div>
+
+        <!-- Quick Starter Actions (shown when ready) -->
+        <div class="starter-group hidden" id="starter-group">
+          <button type="button" class="starter-voice-cta" id="hero-record-btn">
+            <span class="cta-dot"></span>
+            <span>Tap to speak a prompt</span>
+          </button>
+          <div class="starter-chips">
+            <button type="button" class="chip-btn" data-prompt="Summarize what makes a clear product pitch in 3 bullet points.">
+              3-bullet product pitch
+            </button>
+            <button type="button" class="chip-btn" data-prompt="Help me turn rough spoken notes into a concise email reply.">
+              Polish spoken notes
+            </button>
+            <button type="button" class="chip-btn" data-prompt="Give me 5 creative names for a voice-first productivity tool.">
+              Brainstorm names
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Conversation Messages -->
+      <div class="messages-list hidden" id="messages-list" aria-live="polite"></div>
+    </main>
+
+    <!-- Bottom Voice-First Composer Dock -->
+    <footer class="composer-dock">
+      <div id="composer-error" class="composer-banner hidden" role="alert">
+        <span id="composer-error-text"></span>
+        <button type="button" id="composer-error-action" class="banner-action hidden"></button>
+        <button type="button" id="composer-error-close" class="banner-close" aria-label="Dismiss">&times;</button>
+      </div>
+
+      <!-- Idle / Text + Mic Composer -->
+      <div class="composer-row" id="composer-idle">
+        <textarea
+          id="text-input"
+          class="composer-textarea"
+          rows="1"
+          placeholder="Message or tap mic to speak…"
+          aria-label="Message input"
+        ></textarea>
+
+        <div class="composer-controls">
+          <button
+            type="button"
+            id="send-btn"
+            class="send-btn hidden"
+            title="Send message (Enter)"
+            aria-label="Send message"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5" />
+              <path d="m5 12 7-7 7 7" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="stop-stream-btn"
+            class="stop-btn hidden"
+            title="Stop response"
+            aria-label="Stop response"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="2.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="record-btn"
+            class="mic-btn"
+            title="Record voice (Alt+R)"
+            aria-label="Record voice message"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Recording Bar -->
+      <div class="recording-bar hidden" id="composer-recording">
+        <div class="rec-meta">
+          <span class="rec-live-dot" aria-hidden="true"></span>
+          <span id="rec-timer" class="rec-timer">0:00</span>
+        </div>
+
+        <canvas id="waveform-canvas" class="waveform-canvas" aria-label="Live audio level"></canvas>
+
+        <div class="rec-actions">
+          <button
+            type="button"
+            id="rec-cancel-btn"
+            class="rec-secondary-btn"
+            title="Cancel recording (Esc)"
+            aria-label="Cancel recording"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="rec-dictate-btn"
+            class="rec-secondary-btn"
+            title="Transcribe into text box to edit first"
+            aria-label="Transcribe into text box"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="rec-send-btn"
+            class="rec-send-btn"
+            title="Stop & send voice to Gemini"
+            aria-label="Send voice message"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5" />
+              <path d="m5 12 7-7 7 7" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="composer-hint" id="composer-hint">
+        Tap mic to speak &middot; Alt+R shortcut
+      </div>
+    </footer>
+
+    <!-- Backdrop for Drawers -->
+    <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+
+    <!-- Settings Drawer -->
+    <aside class="drawer hidden" id="settings-drawer" aria-label="Settings">
+      <div class="drawer-header">
+        <h2>Settings</h2>
+        <button type="button" id="close-settings-btn" class="icon-btn" aria-label="Close settings">&times;</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="field-group">
+          <label for="settings-api-key">Gemini API Key</label>
+          <div class="key-input-row">
+            <input
+              type="password"
+              id="settings-api-key"
+              class="text-input"
+              placeholder="AIza..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" id="toggle-key-vis-btn" class="ghost-btn" title="Show or hide key">Show</button>
+            <button type="button" id="test-key-btn" class="secondary-btn">Test</button>
+          </div>
+          <div class="field-meta">
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="text-link">
+              AI Studio API keys &rarr;
+            </a>
+            <span id="settings-key-status" class="inline-status"></span>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="settings-model">Model</label>
+          <select id="settings-model" class="select-input">
+            <option value="gemini-helium">Gemini Helium (Recommended default)</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Fastest)</option>
+            <option value="gemini-4-neon">Gemini 4 Neon (Frontier)</option>
+            <option value="gemini-4-carbon">Gemini 4 Carbon (Deepest reasoning)</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label>Thinking Depth</label>
+          <div class="segmented" id="thinking-segmented" role="radiogroup" aria-label="Thinking depth">
+            <button type="button" class="seg-btn" data-value="fast">Fast</button>
+            <button type="button" class="seg-btn" data-value="balanced">Balanced</button>
+            <button type="button" class="seg-btn" data-value="deep">Deep</button>
+          </div>
+        </div>
+
+        <div class="field-group toggle-row">
+          <div>
+            <label for="settings-auto-transcribe">Auto-transcribe voice clips</label>
+            <p class="field-hint">Uses Gemini Transcribe 1 alongside chat so your spoken words appear in the bubble.</p>
+          </div>
+          <input type="checkbox" id="settings-auto-transcribe" class="toggle-switch" />
+        </div>
+
+        <div class="field-group">
+          <label for="settings-read-aloud">Auto Read Replies Aloud</label>
+          <select id="settings-read-aloud" class="select-input">
+            <option value="off">Off (manual speaker button)</option>
+            <option value="browser">Browser Speech (Instant, free)</option>
+            <option value="gemini">Gemini HD Voice (3.8 Flash-Lite TTS)</option>
+          </select>
+        </div>
+
+        <div class="field-group hidden" id="tts-voice-group">
+          <label for="settings-tts-voice">Gemini Voice</label>
+          <select id="settings-tts-voice" class="select-input">
+            <option value="Kore">Kore — Firm</option>
+            <option value="Puck">Puck — Upbeat</option>
+            <option value="Zephyr">Zephyr — Bright</option>
+            <option value="Aoede">Aoede — Breezy</option>
+            <option value="Charon">Charon — Informative</option>
+            <option value="Achird">Achird — Friendly</option>
+            <option value="Vindemiatrix">Vindemiatrix — Gentle</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label>Appearance</label>
+          <div class="segmented" id="theme-segmented" role="radiogroup" aria-label="Appearance theme">
+            <button type="button" class="seg-btn" data-value="system">System</button>
+            <button type="button" class="seg-btn" data-value="light">Light</button>
+            <button type="button" class="seg-btn" data-value="dark">Dark</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <div class="label-row">
+            <label for="settings-system-instruction">Assistant Instructions</label>
+            <button type="button" id="reset-system-btn" class="text-btn">Reset default</button>
+          </div>
+          <textarea
+            id="settings-system-instruction"
+            class="textarea-input"
+            rows="4"
+            placeholder="Custom instructions for Gemini..."
+          ></textarea>
+        </div>
+
+        <div class="field-group mic-status-box">
+          <div class="mic-status-info">
+            <span class="mic-status-label">Microphone Permission</span>
+            <span id="settings-mic-state" class="mic-state-badge">Checking…</span>
+          </div>
+          <button type="button" id="settings-mic-btn" class="secondary-btn">Mic Setup</button>
+        </div>
+      </div>
+
+      <div class="drawer-footer">
+        <button type="button" id="save-settings-btn" class="primary-btn full-width">Save Settings</button>
+      </div>
+    </aside>
+
+    <!-- History Drawer -->
+    <aside class="drawer hidden" id="history-drawer" aria-label="Conversation history">
+      <div class="drawer-header">
+        <h2>History</h2>
+        <button type="button" id="close-history-btn" class="icon-btn" aria-label="Close history">&times;</button>
+      </div>
+
+      <div class="drawer-body" id="history-list"></div>
+
+      <div class="drawer-footer">
+        <button type="button" id="clear-history-btn" class="secondary-btn full-width">Clear All History</button>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>
