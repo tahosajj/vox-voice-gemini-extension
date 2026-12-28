@@ -55,6 +55,31 @@
       </div>
     </header>
 
+    <!-- Primary Workspace Switcher -->
+    <nav class="mode-tabs" role="tablist" aria-label="Workspace mode">
+      <button
+        type="button"
+        id="tab-chat-btn"
+        class="mode-tab active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="chat-scroll"
+      >
+        Chat &amp; Voice
+      </button>
+      <button
+        type="button"
+        id="tab-jobs-btn"
+        class="mode-tab"
+        role="tab"
+        aria-selected="false"
+        aria-controls="jobs-view"
+      >
+        <span>Visa IT Jobs</span>
+        <span id="jobs-tab-badge" class="mode-tab-badge hidden">0</span>
+      </button>
+    </nav>
+
     <!-- Scrollable Chat Region -->
     <main class="chat-scroll" id="chat-scroll">
       <!-- Empty / Onboarding State -->
@@ -69,7 +94,7 @@
           </div>
           <h2>Speak naturally.<br />Get instant answers.</h2>
           <p class="empty-subtitle">
-            Record voice prompts straight from Chrome's side panel with Gemini multimodal understanding and smart transcription.
+            Record voice prompts straight from Chrome's side panel with Gemini multimodal understanding, smart transcription, and Visa IT job inspection.
           </p>
         </div>
 
@@ -98,6 +123,11 @@
             </a>
             <span id="inline-key-status" class="inline-status" aria-live="polite"></span>
           </div>
+          <div class="setup-jobs-cta">
+            <button type="button" id="open-jobs-workspace-btn" class="secondary-btn full-width">
+              Open Visa IT Jobs Inspector (&le;15d) &rarr;
+            </button>
+          </div>
         </div>
 
         <!-- Inline Microphone Permission Card (shown if permission denied/needed) -->
@@ -120,14 +150,18 @@
             <span>Tap to speak a prompt</span>
           </button>
           <div class="starter-chips">
+            <button
+              type="button"
+              class="chip-btn accent-chip"
+              data-prompt="Inspect job boards, company career portals, and social accounts for IT jobs offering visa sponsorship posted in the last 15 days, add them to my list, and summarize the top matches."
+            >
+              Find Visa IT jobs (&le;15d)
+            </button>
             <button type="button" class="chip-btn" data-prompt="Summarize what makes a clear product pitch in 3 bullet points.">
               3-bullet product pitch
             </button>
             <button type="button" class="chip-btn" data-prompt="Help me turn rough spoken notes into a concise email reply.">
               Polish spoken notes
-            </button>
-            <button type="button" class="chip-btn" data-prompt="Give me 5 creative names for a voice-first productivity tool.">
-              Brainstorm names
             </button>
           </div>
         </div>
@@ -251,6 +285,175 @@
       </div>
     </footer>
 
+    <!-- Visa Sponsorship IT Jobs Workspace -->
+    <section class="jobs-view hidden" id="jobs-view" aria-label="Visa Sponsorship IT Jobs">
+      <!-- Inspector Controls -->
+      <div class="jobs-controls-card">
+        <div class="jobs-card-header">
+          <div>
+            <h2 class="jobs-card-title">IT Visa Sponsorship Inspector</h2>
+            <p class="jobs-window-note" id="jobs-window-note">Window: Last 15 days</p>
+          </div>
+          <span class="strict-pill" title="Strict verification rules enforced">IT &middot; Visa &middot; &le;15d</span>
+        </div>
+
+        <div class="jobs-filter-grid">
+          <div class="jobs-field jobs-field-wide">
+            <input
+              type="text"
+              id="job-role-input"
+              class="text-input compact-input"
+              placeholder="Role or stack (blank = all IT, e.g. Backend, DevOps, AI)"
+            />
+          </div>
+
+          <div class="jobs-field">
+            <select id="job-country-select" class="select-input compact-input" aria-label="Target region or country">
+              <option value="">Global (All Countries)</option>
+              <option value="UK">United Kingdom</option>
+              <option value="EU">Europe (EU Blue Card)</option>
+              <option value="Germany">Germany</option>
+              <option value="Netherlands">Netherlands</option>
+              <option value="USA">USA (H-1B / O-1)</option>
+              <option value="Canada">Canada</option>
+              <option value="Australia">Australia</option>
+              <option value="UAE">UAE / Dubai</option>
+            </select>
+          </div>
+
+          <div class="jobs-field">
+            <select id="job-age-select" class="select-input compact-input" aria-label="Maximum job posting age">
+              <option value="15">&le; 15 days (Max)</option>
+              <option value="7">&le; 7 days</option>
+              <option value="3">&le; 3 days</option>
+              <option value="1">Last 24 hours</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="jobs-options-row">
+          <label class="checkbox-pill">
+            <input type="checkbox" id="job-remote-check" />
+            <span>Remote + Visa</span>
+          </label>
+          <button type="button" id="toggle-sources-btn" class="ghost-btn sources-toggle-btn" aria-expanded="false">
+            <span id="sources-toggle-label">Sources (13 active)</span>
+            <span aria-hidden="true">&#9662;</span>
+          </button>
+        </div>
+
+        <!-- Expandable Sources & Custom Websites/Social Accounts Panel -->
+        <div class="sources-panel hidden" id="sources-panel">
+          <div id="default-sources-list" class="sources-groups"></div>
+
+          <div class="custom-sources-box">
+            <label class="custom-sources-label" for="custom-source-input">
+              Add Website, ATS Board, or Social Media Account
+            </label>
+            <div class="key-input-row">
+              <input
+                type="text"
+                id="custom-source-input"
+                class="text-input compact-input"
+                placeholder="URL or @handle (e.g. boards.greenhouse.io/stripe or @VisaTechJobs)"
+              />
+              <button type="button" id="add-custom-source-btn" class="secondary-btn compact-btn">Add</button>
+            </div>
+            <div id="custom-sources-list" class="custom-sources-list"></div>
+          </div>
+        </div>
+
+        <div class="jobs-primary-actions">
+          <button type="button" id="start-job-scan-btn" class="primary-btn jobs-scan-btn">
+            Inspect Platforms &amp; Search
+          </button>
+          <button type="button" id="stop-job-scan-btn" class="secondary-btn hidden">
+            Stop
+          </button>
+          <button
+            type="button"
+            id="scan-tab-btn"
+            class="secondary-btn"
+            title="Inspect the currently open Chrome tab (LinkedIn, X, company careers page)"
+          >
+            Scan Tab
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Inspection Telemetry -->
+      <div class="scan-status-card hidden" id="scan-status-card">
+        <div class="scan-status-top">
+          <div class="scan-status-headline">
+            <span class="scan-pulse hidden" id="scan-pulse" aria-hidden="true"></span>
+            <span id="scan-status-text">Ready to inspect</span>
+          </div>
+          <span class="scan-stats-text" id="scan-stats-text"></span>
+        </div>
+        <div class="source-progress-grid" id="source-progress-grid"></div>
+        <details class="scan-log-details" id="scan-log-details">
+          <summary>Live inspection log</summary>
+          <div class="scan-log-list" id="scan-log-list"></div>
+        </details>
+      </div>
+
+      <!-- Accumulated Verified Jobs List Toolbar -->
+      <div class="jobs-list-toolbar">
+        <div class="toolbar-search-row">
+          <input
+            type="text"
+            id="list-filter-input"
+            class="text-input compact-input"
+            placeholder="Filter verified list (role, company, skill, visa)..."
+          />
+          <button type="button" id="list-saved-only-btn" class="ghost-btn saved-filter-btn" title="Show bookmarked only">
+            &#9734; Saved
+          </button>
+        </div>
+
+        <div class="toolbar-meta-row">
+          <div class="toolbar-left">
+            <select id="list-source-filter" class="select-input mini-select" aria-label="Filter by platform category">
+              <option value="all">All sources</option>
+              <option value="api">Live APIs</option>
+              <option value="portal">Job Portals</option>
+              <option value="ats">ATS Boards</option>
+              <option value="social">Social Media</option>
+              <option value="custom">Custom Sites</option>
+              <option value="active_tab">Active Tab</option>
+            </select>
+            <span class="jobs-count-label" id="jobs-count-label">0 verified</span>
+          </div>
+
+          <div class="toolbar-actions">
+            <button type="button" id="send-jobs-to-chat-btn" class="text-btn" title="Ask Vox to analyze or summarize these jobs in Chat">
+              Ask Vox
+            </button>
+            <button type="button" id="export-jobs-btn" class="text-btn" title="Copy / export list as Markdown">
+              Copy List
+            </button>
+            <button type="button" id="clear-jobs-btn" class="text-btn danger-text" title="Clear accumulated jobs">
+              Clear
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty Jobs State -->
+      <div class="jobs-empty-state hidden" id="jobs-empty-state">
+        <div class="jobs-empty-title">No verified IT visa jobs in your list yet</div>
+        <p class="jobs-empty-desc">
+          Tap <strong>Inspect Platforms &amp; Search</strong> above to crawl live APIs, job portals, company ATS career pages, and social accounts—or open any job site in Chrome and tap <strong>Scan Tab</strong>.
+        </p>
+        <p class="jobs-empty-rule">
+          Every job is checked for IT relevance, explicit visa sponsorship proof, and posting date &le; 15 days.
+        </p>
+      </div>
+
+      <!-- Verified Jobs Cards -->
+      <div class="jobs-cards-list" id="jobs-cards-list" aria-live="polite"></div>
+    </section>
+
     <!-- Backdrop for Drawers -->
     <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
 
@@ -309,6 +512,14 @@
             <p class="field-hint">Uses Gemini Transcribe 1 alongside chat so your spoken words appear in the bubble.</p>
           </div>
           <input type="checkbox" id="settings-auto-transcribe" class="toggle-switch" />
+        </div>
+
+        <div class="field-group toggle-row">
+          <div>
+            <label for="settings-job-tools">Voice/Chat job inspector tools</label>
+            <p class="field-hint">Let Vox run live multi-platform Visa IT job searches directly from voice or text chat.</p>
+          </div>
+          <input type="checkbox" id="settings-job-tools" class="toggle-switch" />
         </div>
 
         <div class="field-group">

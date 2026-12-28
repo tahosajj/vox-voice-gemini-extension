@@ -2,15 +2,18 @@
   "manifest_version": 3,
   "name": "Vox — Voice to Gemini Chatbot",
   "short_name": "Vox",
-  "version": "1.0.0",
-  "description": "Speak naturally from Chrome's Side Panel and converse with a Gemini-powered AI chatbot.",
+  "version": "1.1.0",
+  "description": "Speak naturally from Chrome's Side Panel, converse with Gemini, and autonomously inspect websites, job platforms & social accounts for IT visa-sponsorship jobs (<= 15 days).",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",
-    "storage"
+    "storage",
+    "tabs",
+    "scripting"
   ],
   "host_permissions": [
-    "https://generativelanguage.googleapis.com/*"
+    "https://generativelanguage.googleapis.com/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js",

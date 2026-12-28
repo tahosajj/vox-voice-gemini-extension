@@ -1,20 +1,32 @@
 import {
+  DEFAULT_JOB_SOURCES,
   DEFAULT_SETTINGS,
   DEFAULT_SYSTEM_INSTRUCTION,
+  DEFAULT_VISA_SEARCH_PREFS,
+  MAX_JOB_AGE_DAYS,
+  clampMaxAgeDays,
+  clearVisaJobs,
   createConversation,
   deleteAudioClips,
+  deleteVisaJob,
   getAudioClip,
   loadConversations,
   loadSettings,
+  loadVisaJobsState,
+  pruneExpiredJobs,
   saveAudioClip,
   saveConversations,
+  saveCustomJobSources,
   saveSettings,
+  saveVisaSearchPrefs,
   setActiveConversationId,
+  updateVisaJobStatus,
 } from "./storage.js";
 import {
   VoiceRecorder,
   checkMicrophonePermission,
   formatDuration,
+  prepareAudioBlobForApi,
 } from "./audio-recorder.js";
 import {
   GEMINI_MODELS,
@@ -24,6 +36,16 @@ import {
   verifyApiKey,
 } from "./gemini-client.js";
 import { renderMarkdownToHtml, stripMarkdownForSpeech } from "./markdown.js";
+import {
+  inspectActiveChromeTab,
+  runAutonomousJobInspection,
+} from "./job-inspector.js";
+import {
+  canonicalizeJobUrl,
+  formatAgeDaysLabel,
+  normalizeCustomSourceInput,
+  parseJobDate,
+} from "./job-verifier.js";
 
 // --- State ---
 let settings = { ...DEFAULT_SETTINGS };
@@ -35,6 +57,17 @@ let activeStreamController = null;
 let activeAudioPlayback = null; // { audioEl, btnEl, progressEl, url, messageId }
 let activeSpeechMsgId = null;
 
+let activeWorkspace = "chat"; // "chat" | "jobs"
+let visaJobs = [];
+let visaSearchPrefs = { ...DEFAULT_VISA_SEARCH_PREFS };
+let customJobSources = [];
+let lastScanMeta = null;
+let isScanningJobs = false;
+let activeJobScanController = null;
+let sourceProgressMap = new Map();
+let scanLogs = [];
+let savedOnlyFilter = false;
+
 const recorder = new VoiceRecorder();
 const clipUrlCache = new Map(); // messageId -> objectURL
 
@@ -45,12 +78,18 @@ const els = {
   newChatBtn: document.getElementById("new-chat-btn"),
   settingsBtn: document.getElementById("settings-btn"),
 
+  tabChatBtn: document.getElementById("tab-chat-btn"),
+  tabJobsBtn: document.getElementById("tab-jobs-btn"),
+  jobsTabBadge: document.getElementById("jobs-tab-badge"),
+
   chatScroll: document.getElementById("chat-scroll"),
+  composerDock: document.querySelector(".composer-dock"),
   emptyState: document.getElementById("empty-state"),
   apiSetupCard: document.getElementById("api-setup-card"),
   inlineApiKey: document.getElementById("inline-api-key"),
   inlineSaveKeyBtn: document.getElementById("inline-save-key-btn"),
   inlineKeyStatus: document.getElementById("inline-key-status"),
+  openJobsWorkspaceBtn: document.getElementById("open-jobs-workspace-btn"),
   micSetupCard: document.getElementById("mic-setup-card"),
   openMicSetupBtn: document.getElementById("open-mic-setup-btn"),
   starterGroup: document.getElementById("starter-group"),
@@ -76,6 +115,39 @@ const els = {
   recSendBtn: document.getElementById("rec-send-btn"),
   composerHint: document.getElementById("composer-hint"),
 
+  jobsView: document.getElementById("jobs-view"),
+  jobsWindowNote: document.getElementById("jobs-window-note"),
+  jobRoleInput: document.getElementById("job-role-input"),
+  jobCountrySelect: document.getElementById("job-country-select"),
+  jobAgeSelect: document.getElementById("job-age-select"),
+  jobRemoteCheck: document.getElementById("job-remote-check"),
+  toggleSourcesBtn: document.getElementById("toggle-sources-btn"),
+  sourcesToggleLabel: document.getElementById("sources-toggle-label"),
+  sourcesPanel: document.getElementById("sources-panel"),
+  defaultSourcesList: document.getElementById("default-sources-list"),
+  customSourceInput: document.getElementById("custom-source-input"),
+  addCustomSourceBtn: document.getElementById("add-custom-source-btn"),
+  customSourcesList: document.getElementById("custom-sources-list"),
+  startJobScanBtn: document.getElementById("start-job-scan-btn"),
+  stopJobScanBtn: document.getElementById("stop-job-scan-btn"),
+  scanTabBtn: document.getElementById("scan-tab-btn"),
+  scanStatusCard: document.getElementById("scan-status-card"),
+  scanPulse: document.getElementById("scan-pulse"),
+  scanStatusText: document.getElementById("scan-status-text"),
+  scanStatsText: document.getElementById("scan-stats-text"),
+  sourceProgressGrid: document.getElementById("source-progress-grid"),
+  scanLogDetails: document.getElementById("scan-log-details"),
+  scanLogList: document.getElementById("scan-log-list"),
+  listFilterInput: document.getElementById("list-filter-input"),
+  listSavedOnlyBtn: document.getElementById("list-saved-only-btn"),
+  listSourceFilter: document.getElementById("list-source-filter"),
+  jobsCountLabel: document.getElementById("jobs-count-label"),
+  sendJobsToChatBtn: document.getElementById("send-jobs-to-chat-btn"),
+  exportJobsBtn: document.getElementById("export-jobs-btn"),
+  clearJobsBtn: document.getElementById("clear-jobs-btn"),
+  jobsEmptyState: document.getElementById("jobs-empty-state"),
+  jobsCardsList: document.getElementById("jobs-cards-list"),
+
   drawerBackdrop: document.getElementById("drawer-backdrop"),
   settingsDrawer: document.getElementById("settings-drawer"),
   closeSettingsBtn: document.getElementById("close-settings-btn"),
@@ -86,6 +158,7 @@ const els = {
   settingsModel: document.getElementById("settings-model"),
   thinkingSegmented: document.getElementById("thinking-segmented"),
   settingsAutoTranscribe: document.getElementById("settings-auto-transcribe"),
+  settingsJobTools: document.getElementById("settings-job-tools"),
   settingsReadAloud: document.getElementById("settings-read-aloud"),
   ttsVoiceGroup: document.getElementById("tts-voice-group"),
   settingsTtsVoice: document.getElementById("settings-tts-voice"),
@@ -465,7 +538,12 @@ function buildMessageElement(msg, { streaming = false } = {}) {
         bubble.appendChild(transcriptEl);
       } else if (msg.transcriptStatus === "error") {
         transcriptEl.classList.add("pending");
-        transcriptEl.textContent = "Transcript unavailable";
+        transcriptEl.textContent = msg.transcriptError
+          ? `Transcript unavailable (${msg.transcriptError})`
+          : "Transcript unavailable";
+        if (msg.transcriptError) {
+          transcriptEl.title = msg.transcriptError;
+        }
         const footer = document.createElement("div");
         footer.className = "voice-transcript-footer";
         const retryBtn = document.createElement("button");
@@ -514,6 +592,20 @@ function buildMessageElement(msg, { streaming = false } = {}) {
   badge.textContent = modelMeta ? `Vox · ${modelMeta.shortLabel}` : "Vox";
   metaRow.appendChild(badge);
   wrap.appendChild(metaRow);
+
+  if (msg.toolStatus) {
+    const toolBox = document.createElement("div");
+    toolBox.className = `tool-status-box${msg.toolStatusRunning ? " running" : ""}`;
+    const pulse = document.createElement("span");
+    pulse.className = "scan-pulse";
+    pulse.setAttribute("aria-hidden", "true");
+    if (!msg.toolStatusRunning) pulse.classList.add("hidden");
+    const textSpan = document.createElement("span");
+    textSpan.textContent = msg.toolStatus;
+    toolBox.appendChild(pulse);
+    toolBox.appendChild(textSpan);
+    wrap.appendChild(toolBox);
+  }
 
   if (msg.thoughtSummary) {
     const details = document.createElement("details");
@@ -609,6 +701,16 @@ function buildMessageElement(msg, { streaming = false } = {}) {
 
     actions.appendChild(speakBtn);
     actions.appendChild(copyBtn);
+
+    if (msg.hasJobResults) {
+      const openJobsBtn = document.createElement("button");
+      openJobsBtn.type = "button";
+      openJobsBtn.className = "msg-action-btn open-jobs-inline-btn";
+      openJobsBtn.textContent = `Open Visa IT Jobs (${visaJobs.length})`;
+      openJobsBtn.addEventListener("click", () => switchWorkspace("jobs"));
+      actions.appendChild(openJobsBtn);
+    }
+
     wrap.appendChild(actions);
   }
 
@@ -649,6 +751,7 @@ async function runTranscriptionForMessage(conv, userMsg, base64Audio, mimeType) 
     });
     userMsg.text = transcript || "(No speech detected)";
     userMsg.transcriptStatus = "done";
+    delete userMsg.transcriptError;
 
     // Update conversation title from first spoken words
     if (conv.messages[0]?.id === userMsg.id && transcript) {
@@ -657,6 +760,7 @@ async function runTranscriptionForMessage(conv, userMsg, base64Audio, mimeType) 
   } catch (err) {
     console.warn("[Vox] Transcription failed:", err);
     userMsg.transcriptStatus = "error";
+    userMsg.transcriptError = err?.message || "Transcription failed.";
   }
   updateRenderedMessage(userMsg);
   await saveConversations(conversations, activeConversationId);
@@ -678,17 +782,244 @@ async function retryTranscribeMessage(messageId) {
     return;
   }
 
-  const { blobToBase64 } = await import("./audio-recorder.js");
-  const base64Audio = await blobToBase64(blob);
   userMsg.transcriptStatus = "pending";
+  delete userMsg.transcriptError;
   updateRenderedMessage(userMsg);
+
+  let prepared;
+  try {
+    prepared = await prepareAudioBlobForApi(blob, userMsg.audioMimeType || "audio/wav");
+  } catch (err) {
+    userMsg.transcriptStatus = "error";
+    userMsg.transcriptError = err?.message || "Audio clip is empty or corrupted.";
+    updateRenderedMessage(userMsg);
+    await saveConversations(conversations, activeConversationId);
+    showBanner(userMsg.transcriptError);
+    return;
+  }
+
+  if (prepared.transcoded && prepared.blob) {
+    userMsg.audioMimeType = prepared.mimeType;
+    revokeClipUrls([userMsg.id]);
+    await saveAudioClip(userMsg.id, prepared.blob).catch(() => {});
+  }
 
   await runTranscriptionForMessage(
     conv,
     userMsg,
-    base64Audio,
-    userMsg.audioMimeType || "audio/webm"
+    prepared.base64,
+    prepared.mimeType
   );
+}
+
+// --- Gemini Chat Tool Declarations for Autonomous Visa IT Job Search ---
+const CHAT_JOB_TOOLS = [
+  {
+    type: "function",
+    name: "inspect_visa_it_jobs",
+    description:
+      "Autonomously inspect multiple job platforms, websites, company ATS boards (Greenhouse, Lever, Ashby), and social media accounts (X/Twitter, Reddit, Hacker News, LinkedIn) for IT jobs that explicitly offer visa sponsorship and were posted within the last 15 days. Saves verified jobs into the extension's persistent Visa IT Jobs list and returns them.",
+    parameters: {
+      type: "object",
+      properties: {
+        roleQuery: {
+          type: "string",
+          description: "Optional IT role or tech stack filter (e.g. 'Backend', 'DevOps', 'AI'). Leave empty for all IT roles.",
+        },
+        country: {
+          type: "string",
+          description: "Optional target country or region (e.g. 'UK', 'Germany', 'EU', 'Netherlands', 'USA', 'Canada', 'Australia', 'UAE'). Leave empty for global.",
+        },
+        remoteOnly: {
+          type: "boolean",
+          description: "Set true if the user explicitly requested remote jobs only.",
+        },
+        maxAgeDays: {
+          type: "integer",
+          description: "Maximum age in days (strictly 1 to 15, default 15).",
+        },
+        customUrl: {
+          type: "string",
+          description: "Optional specific website URL or @social handle the user asked to inspect.",
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    name: "get_saved_visa_jobs",
+    description:
+      "Retrieve the currently accumulated list of verified IT visa-sponsorship jobs (strictly posted within the last 15 days) already saved in the extension.",
+    parameters: {
+      type: "object",
+      properties: {
+        roleFilter: {
+          type: "string",
+          description: "Optional keyword to filter saved jobs.",
+        },
+        countryFilter: {
+          type: "string",
+          description: "Optional country/location filter.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of jobs to return (default 25).",
+        },
+      },
+    },
+  },
+];
+
+function createChatToolExecutors(assistantMsg, scheduleStreamPaint, signal) {
+  return {
+    inspect_visa_it_jobs: async (args, reportProgress) => {
+      if (isScanningJobs) {
+        return {
+          status: "busy",
+          message: "A multi-platform inspection scan is already running in the Visa IT Jobs tab.",
+          existingCount: visaJobs.length,
+        };
+      }
+
+      const maxDays = clampMaxAgeDays(args.maxAgeDays ?? visaSearchPrefs.maxAgeDays ?? MAX_JOB_AGE_DAYS);
+      const effectivePrefs = {
+        ...visaSearchPrefs,
+        roleQuery: typeof args.roleQuery === "string" ? args.roleQuery : visaSearchPrefs.roleQuery,
+        country: typeof args.country === "string" ? args.country : visaSearchPrefs.country,
+        remoteOnly: typeof args.remoteOnly === "boolean" ? args.remoteOnly : visaSearchPrefs.remoteOnly,
+        maxAgeDays: maxDays,
+      };
+
+      const tempCustomSources = [...customJobSources];
+      if (args.customUrl) {
+        const normalized = normalizeCustomSourceInput(args.customUrl);
+        if (normalized && !tempCustomSources.some((s) => s.url === normalized.url)) {
+          tempCustomSources.unshift(normalized);
+        }
+      }
+
+      isScanningJobs = true;
+      activeJobScanController = new AbortController();
+      const abortOnParent = () => activeJobScanController?.abort();
+      signal?.addEventListener("abort", abortOnParent, { once: true });
+
+      sourceProgressMap = new Map();
+      scanLogs = [];
+      updateScanButtonsUi();
+
+      try {
+        const result = await runAutonomousJobInspection({
+          apiKey: settings.apiKey,
+          model: settings.model,
+          thinkingDepth: settings.thinkingDepth === "deep" ? "deep" : "balanced",
+          filters: effectivePrefs,
+          customSources: tempCustomSources,
+          signal: activeJobScanController.signal,
+          onSourceProgress: (prog) => {
+            sourceProgressMap.set(prog.sourceId, prog);
+            if (prog.status === "running") {
+              const msg = `Inspecting ${prog.sourceName}… (${visaJobs.length} in list)`;
+              assistantMsg.toolStatus = msg;
+              assistantMsg.toolStatusRunning = true;
+              reportProgress?.(msg);
+              scheduleStreamPaint();
+            }
+            renderScanStatus();
+          },
+          onLog: (entry) => {
+            appendScanLog(entry);
+          },
+          onJobsUpdated: ({ jobs, newlyAdded, sourceName }) => {
+            visaJobs = jobs;
+            renderJobsBadge();
+            renderJobsList();
+            assistantMsg.hasJobResults = true;
+            const msg = `Added ${newlyAdded.length} verified job(s) from ${sourceName} · Total list: ${jobs.length}`;
+            assistantMsg.toolStatus = msg;
+            scheduleStreamPaint();
+          },
+        });
+
+        lastScanMeta = result.scanMeta;
+        assistantMsg.hasJobResults = true;
+        assistantMsg.toolStatusRunning = false;
+        assistantMsg.toolStatus = `Inspection complete: ${result.discoveredJobs.length} verified (<= ${maxDays}d) · Total saved list: ${visaJobs.length}`;
+        renderScanStatus();
+        renderJobsBadge();
+        renderJobsList();
+        scheduleStreamPaint();
+
+        const topJobs = (result.discoveredJobs.length > 0 ? result.discoveredJobs : visaJobs)
+          .slice(0, 25)
+          .map((j) => ({
+            title: j.title,
+            company: j.company,
+            location: j.location,
+            remoteType: j.remoteType,
+            itCategory: j.itCategory,
+            visaTypes: j.visaTypes,
+            visaEvidence: j.visaEvidence,
+            postedDate: j.postedDateDisplay,
+            sourceName: j.sourceName,
+            applyUrl: j.applyUrl,
+          }));
+
+        return {
+          cutoffDate: result.scanMeta.cutoffIso,
+          todayDate: result.scanMeta.todayIso,
+          maxAgeDays: maxDays,
+          totalScanned: result.scanMeta.totalScanned,
+          newlyVerifiedThisRun: result.discoveredJobs.length,
+          totalSavedInList: visaJobs.length,
+          jobs: topJobs,
+        };
+      } finally {
+        signal?.removeEventListener("abort", abortOnParent);
+        isScanningJobs = false;
+        activeJobScanController = null;
+        assistantMsg.toolStatusRunning = false;
+        updateScanButtonsUi();
+      }
+    },
+
+    get_saved_visa_jobs: async (args) => {
+      const { active } = pruneExpiredJobs(visaJobs, Date.now(), MAX_JOB_AGE_DAYS);
+      visaJobs = active;
+      renderJobsBadge();
+
+      const roleFilter = String(args.roleFilter || "").toLowerCase().trim();
+      const countryFilter = String(args.countryFilter || "").toLowerCase().trim();
+      const limit = Math.min(40, Math.max(1, Number(args.limit) || 25));
+
+      const filtered = visaJobs.filter((j) => {
+        if (roleFilter) {
+          const text = `${j.title} ${j.itCategory} ${(j.tags || []).join(" ")} ${j.summary}`.toLowerCase();
+          if (!text.includes(roleFilter)) return false;
+        }
+        if (countryFilter) {
+          const loc = `${j.country} ${j.location}`.toLowerCase();
+          if (!loc.includes(countryFilter)) return false;
+        }
+        return true;
+      });
+
+      return {
+        totalActiveWithin15Days: visaJobs.length,
+        matchedCount: filtered.length,
+        jobs: filtered.slice(0, limit).map((j) => ({
+          title: j.title,
+          company: j.company,
+          location: j.location,
+          itCategory: j.itCategory,
+          visaTypes: j.visaTypes,
+          visaEvidence: j.visaEvidence,
+          postedDate: j.postedDateDisplay,
+          sourceName: j.sourceName,
+          applyUrl: j.applyUrl,
+        })),
+      };
+    },
+  };
 }
 
 // --- Core Chat Turn Execution ---
@@ -742,6 +1073,9 @@ async function sendChatTurn({ kind, text = "", voiceData = null }) {
     kind: "text",
     text: "",
     thoughtSummary: "",
+    toolStatus: "",
+    toolStatusRunning: false,
+    hasJobResults: false,
     model: settings.model,
     createdAt: Date.now(),
   };
@@ -791,6 +1125,15 @@ async function sendChatTurn({ kind, text = "", voiceData = null }) {
     });
   };
 
+  const useJobTools = settings.enableJobTools !== false;
+  const toolExecutors = useJobTools
+    ? createChatToolExecutors(
+        assistantMsg,
+        scheduleStreamPaint,
+        activeStreamController.signal
+      )
+    : null;
+
   try {
     const result = await streamChatInteraction({
       apiKey: settings.apiKey,
@@ -800,6 +1143,8 @@ async function sendChatTurn({ kind, text = "", voiceData = null }) {
       previousInteractionId,
       inputContent,
       fallbackHistory: priorMessages,
+      tools: useJobTools ? CHAT_JOB_TOOLS : null,
+      toolExecutors,
       signal: activeStreamController.signal,
       onCreated: (id) => {
         assistantMsg.interactionId = id;
@@ -807,6 +1152,21 @@ async function sendChatTurn({ kind, text = "", voiceData = null }) {
       onThoughtDelta: (delta) => {
         assistantMsg.thoughtSummary += delta;
         scheduleStreamPaint();
+      },
+      onToolStatus: (evt) => {
+        if (evt.phase === "start") {
+          setHint("Inspecting job sites, portals & social accounts…");
+          assistantMsg.toolStatus =
+            evt.name === "inspect_visa_it_jobs"
+              ? "Inspecting job boards, ATS portals & social media…"
+              : "Checking saved Visa IT Jobs list…";
+          assistantMsg.toolStatusRunning = true;
+          scheduleStreamPaint();
+        } else if (evt.phase === "done" || evt.phase === "error") {
+          assistantMsg.toolStatusRunning = false;
+          setHint("Gemini is summarizing results…");
+          scheduleStreamPaint();
+        }
       },
       onTextDelta: (delta) => {
         assistantMsg.text += delta;
@@ -835,6 +1195,7 @@ async function sendChatTurn({ kind, text = "", voiceData = null }) {
       assistantMsg.error = err.message || "Request failed.";
     }
   } finally {
+    assistantMsg.toolStatusRunning = false;
     isStreaming = false;
     activeStreamController = null;
     updateComposerButtons();
@@ -995,12 +1356,635 @@ function populateSettingsForm() {
   els.settingsModel.value = settings.model || "gemini-helium";
   setSegmentedActive(els.thinkingSegmented, settings.thinkingDepth || "fast");
   els.settingsAutoTranscribe.checked = Boolean(settings.autoTranscribe);
+  els.settingsJobTools.checked = settings.enableJobTools !== false;
   els.settingsReadAloud.value = settings.readAloud || "off";
   els.settingsTtsVoice.value = settings.ttsVoice || "Kore";
   els.ttsVoiceGroup.classList.toggle("hidden", els.settingsReadAloud.value !== "gemini");
   setSegmentedActive(els.themeSegmented, settings.theme || "system");
   els.settingsSystemInstruction.value =
     settings.systemInstruction || DEFAULT_SYSTEM_INSTRUCTION;
+}
+
+// --- Visa Sponsorship IT Jobs Workspace ---
+
+function switchWorkspace(mode) {
+  activeWorkspace = mode === "jobs" ? "jobs" : "chat";
+  const isJobs = activeWorkspace === "jobs";
+
+  els.tabChatBtn.classList.toggle("active", !isJobs);
+  els.tabChatBtn.setAttribute("aria-selected", String(!isJobs));
+  els.tabJobsBtn.classList.toggle("active", isJobs);
+  els.tabJobsBtn.setAttribute("aria-selected", String(isJobs));
+
+  els.chatScroll.classList.toggle("hidden", isJobs);
+  els.composerDock.classList.toggle("hidden", isJobs);
+  els.jobsView.classList.toggle("hidden", !isJobs);
+
+  if (isJobs) {
+    const { active } = pruneExpiredJobs(visaJobs, Date.now(), MAX_JOB_AGE_DAYS);
+    visaJobs = active;
+    renderWindowNote();
+    renderJobsBadge();
+    renderJobsList();
+  }
+}
+
+function renderJobsBadge() {
+  const count = visaJobs.length;
+  els.jobsTabBadge.textContent = String(count);
+  els.jobsTabBadge.classList.toggle("hidden", count === 0);
+}
+
+function renderWindowNote() {
+  const days = clampMaxAgeDays(visaSearchPrefs.maxAgeDays ?? MAX_JOB_AGE_DAYS);
+  const now = Date.now();
+  const cutoff = new Date(now - days * 24 * 60 * 60 * 1000);
+  const fmt = (d) =>
+    d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  els.jobsWindowNote.textContent = `Window: ${fmt(cutoff)} – ${fmt(new Date(now))} (≤ ${days}d)`;
+}
+
+function updateSourcesToggleLabel() {
+  const defaultCount = (visaSearchPrefs.enabledSourceIds || []).length;
+  const customCount = customJobSources.filter((s) => s.enabled).length;
+  els.sourcesToggleLabel.textContent = `Sources (${defaultCount + customCount} active)`;
+}
+
+function renderSourcesPanel() {
+  const enabledSet = new Set(visaSearchPrefs.enabledSourceIds || []);
+  const groups = new Map();
+  for (const src of DEFAULT_JOB_SOURCES) {
+    if (!groups.has(src.categoryLabel)) {
+      groups.set(src.categoryLabel, []);
+    }
+    groups.get(src.categoryLabel).push(src);
+  }
+
+  els.defaultSourcesList.innerHTML = "";
+  for (const [label, items] of groups.entries()) {
+    const groupEl = document.createElement("div");
+    const titleEl = document.createElement("div");
+    titleEl.className = "source-group-title";
+    titleEl.textContent = label;
+    groupEl.appendChild(titleEl);
+
+    const grid = document.createElement("div");
+    grid.className = "source-chips-grid";
+
+    for (const src of items) {
+      const chip = document.createElement("label");
+      chip.className = "source-check-chip";
+      chip.title = src.description;
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = enabledSet.has(src.id);
+      cb.addEventListener("change", async () => {
+        const nextSet = new Set(visaSearchPrefs.enabledSourceIds || []);
+        if (cb.checked) nextSet.add(src.id);
+        else nextSet.delete(src.id);
+        visaSearchPrefs = await saveVisaSearchPrefs({
+          enabledSourceIds: Array.from(nextSet),
+        });
+        updateSourcesToggleLabel();
+      });
+
+      const span = document.createElement("span");
+      span.textContent = src.name;
+      chip.appendChild(cb);
+      chip.appendChild(span);
+      grid.appendChild(chip);
+    }
+
+    groupEl.appendChild(grid);
+    els.defaultSourcesList.appendChild(groupEl);
+  }
+
+  // Custom websites & social accounts
+  els.customSourcesList.innerHTML = "";
+  for (const src of customJobSources) {
+    const row = document.createElement("div");
+    row.className = "custom-source-item";
+
+    const main = document.createElement("label");
+    main.className = "custom-source-main";
+    main.title = src.url;
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(src.enabled);
+    cb.addEventListener("change", async () => {
+      customJobSources = customJobSources.map((s) =>
+        s.id === src.id ? { ...s, enabled: cb.checked } : s
+      );
+      await saveCustomJobSources(customJobSources);
+      updateSourcesToggleLabel();
+    });
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "custom-source-name";
+    nameSpan.textContent = src.name;
+
+    const kindBadge = document.createElement("span");
+    kindBadge.className = "custom-source-kind";
+    kindBadge.textContent = src.kind || "web";
+
+    main.appendChild(cb);
+    main.appendChild(nameSpan);
+    main.appendChild(kindBadge);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "history-del-btn";
+    delBtn.title = "Remove custom source";
+    delBtn.innerHTML = "&times;";
+    delBtn.addEventListener("click", async () => {
+      customJobSources = customJobSources.filter((s) => s.id !== src.id);
+      await saveCustomJobSources(customJobSources);
+      renderSourcesPanel();
+      updateSourcesToggleLabel();
+    });
+
+    row.appendChild(main);
+    row.appendChild(delBtn);
+    els.customSourcesList.appendChild(row);
+  }
+
+  updateSourcesToggleLabel();
+}
+
+function appendScanLog(entry) {
+  scanLogs.push({
+    source: entry?.source || "Inspector",
+    level: entry?.level || "info",
+    message: entry?.message || "",
+    ts: Date.now(),
+  });
+  if (scanLogs.length > 80) {
+    scanLogs = scanLogs.slice(-80);
+  }
+  renderScanStatus();
+}
+
+function renderScanStatus(customHeadline = null) {
+  const hasContent =
+    isScanningJobs || sourceProgressMap.size > 0 || scanLogs.length > 0 || Boolean(customHeadline);
+  els.scanStatusCard.classList.toggle("hidden", !hasContent);
+  if (!hasContent) return;
+
+  els.scanPulse.classList.toggle("hidden", !isScanningJobs);
+
+  if (customHeadline) {
+    els.scanStatusText.textContent = customHeadline;
+  } else if (isScanningJobs) {
+    const runningNames = Array.from(sourceProgressMap.values())
+      .filter((s) => s.status === "running")
+      .map((s) => s.sourceName);
+    els.scanStatusText.textContent = runningNames.length
+      ? `Inspecting: ${runningNames.slice(0, 2).join(", ")}…`
+      : "Inspecting platforms & verifying listings…";
+  } else if (lastScanMeta) {
+    els.scanStatusText.textContent = `Last scan: ${lastScanMeta.totalNewlyAdded} new · ${visaJobs.length} active (≤${lastScanMeta.maxAgeDays}d)`;
+  }
+
+  if (lastScanMeta && !isScanningJobs) {
+    els.scanStatsText.textContent = `Scanned ${lastScanMeta.totalScanned} · Verified ${lastScanMeta.totalMatched}`;
+  } else {
+    const matched = Array.from(sourceProgressMap.values()).reduce(
+      (sum, s) => sum + (s.matchedCount || 0),
+      0
+    );
+    els.scanStatsText.textContent = matched ? `${matched} matched this run` : "";
+  }
+
+  els.sourceProgressGrid.innerHTML = "";
+  for (const prog of sourceProgressMap.values()) {
+    const pill = document.createElement("span");
+    pill.className = `source-prog-pill ${prog.status || ""}`;
+    const icon =
+      prog.status === "running"
+        ? "⟳"
+        : prog.status === "done"
+        ? "✓"
+        : prog.status === "warn" || prog.status === "error"
+        ? "!"
+        : "•";
+    const countPart =
+      prog.status === "done" && typeof prog.matchedCount === "number"
+        ? ` ${prog.matchedCount}`
+        : "";
+    pill.textContent = `${icon} ${prog.sourceName}${countPart}`;
+    if (prog.error) pill.title = prog.error;
+    els.sourceProgressGrid.appendChild(pill);
+  }
+
+  els.scanLogList.innerHTML = "";
+  for (const log of scanLogs.slice(-30)) {
+    const div = document.createElement("div");
+    div.className = `scan-log-entry ${log.level || "info"}`;
+    div.textContent = `[${log.source}] ${log.message}`;
+    els.scanLogList.appendChild(div);
+  }
+  els.scanLogList.scrollTop = els.scanLogList.scrollHeight;
+}
+
+function updateScanButtonsUi() {
+  els.startJobScanBtn.disabled = isScanningJobs;
+  els.startJobScanBtn.textContent = isScanningJobs
+    ? "Inspecting…"
+    : "Inspect Platforms & Search";
+  els.stopJobScanBtn.classList.toggle("hidden", !isScanningJobs);
+  els.scanTabBtn.disabled = isScanningJobs;
+}
+
+function getFilteredVisaJobs() {
+  const query = (els.listFilterInput.value || "").trim().toLowerCase();
+  const sourceFilter = els.listSourceFilter.value || "all";
+  const maxAgeDays = clampMaxAgeDays(visaSearchPrefs.maxAgeDays ?? MAX_JOB_AGE_DAYS);
+  const nowMs = Date.now();
+
+  return visaJobs.filter((job) => {
+    if (!parseJobDate(job.postedAt, nowMs, maxAgeDays)) return false;
+    if (savedOnlyFilter && !job.bookmarked) return false;
+    if (sourceFilter !== "all" && job.sourceCategory !== sourceFilter) return false;
+
+    if (query) {
+      const hay = [
+        job.title,
+        job.company,
+        job.location,
+        job.country,
+        job.itCategory,
+        job.visaEvidence,
+        job.sourceName,
+        job.summary,
+        ...(job.visaTypes || []),
+        ...(job.tags || []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+function renderJobsList() {
+  const nowMs = Date.now();
+  const { active } = pruneExpiredJobs(visaJobs, nowMs, MAX_JOB_AGE_DAYS);
+  visaJobs = active;
+  renderJobsBadge();
+
+  const filtered = getFilteredVisaJobs();
+  els.jobsCountLabel.textContent =
+    filtered.length === visaJobs.length
+      ? `${visaJobs.length} verified`
+      : `${filtered.length} of ${visaJobs.length} verified`;
+
+  els.jobsEmptyState.classList.toggle("hidden", filtered.length > 0);
+  els.jobsCardsList.innerHTML = "";
+
+  for (const job of filtered) {
+    const dateInfo = parseJobDate(job.postedAt, nowMs, MAX_JOB_AGE_DAYS);
+    if (!dateInfo) continue;
+
+    const card = document.createElement("article");
+    card.className = `job-card${job.applied ? " is-applied" : ""}`;
+
+    // Top row: Title + Freshness age badge
+    const top = document.createElement("div");
+    top.className = "job-card-top";
+
+    const safeHref = canonicalizeJobUrl(job.applyUrl) || canonicalizeJobUrl(job.sourceUrl) || "#";
+    const titleLink = document.createElement("a");
+    titleLink.className = "job-title-link";
+    titleLink.href = safeHref;
+    titleLink.target = "_blank";
+    titleLink.rel = "noopener noreferrer";
+    titleLink.textContent = job.title;
+
+    const agePill = document.createElement("span");
+    agePill.className = "job-age-pill";
+    agePill.textContent = formatAgeDaysLabel(dateInfo.ageDays);
+    agePill.title = `Posted ${job.postedDateDisplay || dateInfo.displayDate}`;
+
+    top.appendChild(titleLink);
+    top.appendChild(agePill);
+    card.appendChild(top);
+
+    // Company & Location line
+    const metaLine = document.createElement("div");
+    metaLine.className = "job-meta-line";
+    const compSpan = document.createElement("span");
+    compSpan.className = "job-company";
+    compSpan.textContent = job.company || "Company";
+    metaLine.appendChild(compSpan);
+
+    const metaParts = [job.location];
+    if (job.remoteType === "remote" && !/\bremote\b/i.test(job.location || "")) {
+      metaParts.push("Remote");
+    }
+    if (job.salary) metaParts.push(job.salary);
+    const restSpan = document.createElement("span");
+    restSpan.textContent = metaParts.filter(Boolean).map((p) => `· ${p}`).join(" ");
+    metaLine.appendChild(restSpan);
+    card.appendChild(metaLine);
+
+    // IT Category & Visa Badges
+    const badgesRow = document.createElement("div");
+    badgesRow.className = "job-badges-row";
+    if (job.itCategory) {
+      const itPill = document.createElement("span");
+      itPill.className = "job-pill it-cat";
+      itPill.textContent = job.itCategory;
+      badgesRow.appendChild(itPill);
+    }
+    const vTypes =
+      Array.isArray(job.visaTypes) && job.visaTypes.length > 0
+        ? job.visaTypes
+        : ["Visa Sponsorship"];
+    for (const vt of vTypes.slice(0, 3)) {
+      const vPill = document.createElement("span");
+      vPill.className = "job-pill visa";
+      vPill.textContent = vt;
+      badgesRow.appendChild(vPill);
+    }
+    card.appendChild(badgesRow);
+
+    // Verbatim Visa Sponsorship Proof
+    if (job.visaEvidence) {
+      const proofBox = document.createElement("div");
+      proofBox.className = "job-proof-box";
+      const strong = document.createElement("strong");
+      strong.textContent = "Visa proof: ";
+      const proofText = document.createTextNode(job.visaEvidence);
+      proofBox.appendChild(strong);
+      proofBox.appendChild(proofText);
+      card.appendChild(proofBox);
+    }
+
+    if (job.summary && job.summary !== job.visaEvidence) {
+      const summaryP = document.createElement("p");
+      summaryP.className = "job-summary";
+      summaryP.textContent = job.summary;
+      card.appendChild(summaryP);
+    }
+
+    if (Array.isArray(job.tags) && job.tags.length > 0) {
+      const tagsRow = document.createElement("div");
+      tagsRow.className = "job-tags-row";
+      for (const t of job.tags.slice(0, 5)) {
+        const tagEl = document.createElement("span");
+        tagEl.className = "job-tech-tag";
+        tagEl.textContent = t;
+        tagsRow.appendChild(tagEl);
+      }
+      card.appendChild(tagsRow);
+    }
+
+    // Footer: source + date + actions
+    const footer = document.createElement("div");
+    footer.className = "job-card-footer";
+
+    const sourceMeta = document.createElement("span");
+    sourceMeta.className = "job-source-meta";
+    sourceMeta.textContent = `${job.sourceName} · ${job.postedDateDisplay || dateInfo.displayDate}`;
+
+    const actions = document.createElement("div");
+    actions.className = "job-card-actions";
+
+    const applyLink = document.createElement("a");
+    applyLink.className = "job-action-btn primary";
+    applyLink.href = safeHref;
+    applyLink.target = "_blank";
+    applyLink.rel = "noopener noreferrer";
+    applyLink.textContent = "Open ↗";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = `job-action-btn${job.bookmarked ? " saved" : ""}`;
+    saveBtn.textContent = job.bookmarked ? "★" : "☆";
+    saveBtn.title = job.bookmarked ? "Remove bookmark" : "Bookmark job";
+    saveBtn.addEventListener("click", async () => {
+      visaJobs = await updateVisaJobStatus(job.id, { bookmarked: !job.bookmarked });
+      renderJobsList();
+    });
+
+    const appliedBtn = document.createElement("button");
+    appliedBtn.type = "button";
+    appliedBtn.className = `job-action-btn${job.applied ? " active" : ""}`;
+    appliedBtn.textContent = job.applied ? "✓ Applied" : "Apply ✓";
+    appliedBtn.title = "Toggle applied status";
+    appliedBtn.addEventListener("click", async () => {
+      visaJobs = await updateVisaJobStatus(job.id, { applied: !job.applied });
+      renderJobsList();
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "job-action-btn";
+    delBtn.textContent = "×";
+    delBtn.title = "Remove from list";
+    delBtn.addEventListener("click", async () => {
+      visaJobs = await deleteVisaJob(job.id);
+      renderJobsList();
+    });
+
+    actions.appendChild(applyLink);
+    actions.appendChild(saveBtn);
+    actions.appendChild(appliedBtn);
+    actions.appendChild(delBtn);
+
+    footer.appendChild(sourceMeta);
+    footer.appendChild(actions);
+    card.appendChild(footer);
+
+    els.jobsCardsList.appendChild(card);
+  }
+}
+
+async function startVisaJobScan() {
+  if (isScanningJobs) return;
+
+  visaSearchPrefs = await saveVisaSearchPrefs({
+    roleQuery: els.jobRoleInput.value.trim(),
+    country: els.jobCountrySelect.value,
+    maxAgeDays: clampMaxAgeDays(els.jobAgeSelect.value),
+    remoteOnly: els.jobRemoteCheck.checked,
+  });
+  renderWindowNote();
+
+  isScanningJobs = true;
+  activeJobScanController = new AbortController();
+  sourceProgressMap = new Map();
+  scanLogs = [];
+  updateScanButtonsUi();
+  renderScanStatus(
+    settings.apiKey
+      ? "Starting multi-platform inspection…"
+      : "Scanning live feeds & ATS portals (add Gemini key for AI web search)…"
+  );
+
+  try {
+    const result = await runAutonomousJobInspection({
+      apiKey: settings.apiKey,
+      model: settings.model,
+      thinkingDepth: settings.thinkingDepth === "deep" ? "deep" : "balanced",
+      filters: visaSearchPrefs,
+      customSources: customJobSources,
+      signal: activeJobScanController.signal,
+      onSourceProgress: (prog) => {
+        sourceProgressMap.set(prog.sourceId, prog);
+        renderScanStatus();
+      },
+      onLog: appendScanLog,
+      onJobsUpdated: ({ jobs }) => {
+        visaJobs = jobs;
+        renderJobsList();
+      },
+    });
+
+    lastScanMeta = result.scanMeta;
+    renderScanStatus();
+    renderJobsList();
+  } catch (err) {
+    if (err.name === "AbortError") {
+      appendScanLog({ source: "Inspector", level: "warn", message: "Scan stopped by user." });
+      renderScanStatus(`Scan stopped · ${visaJobs.length} verified in list`);
+    } else {
+      appendScanLog({ source: "Inspector", level: "error", message: err.message || "Scan failed." });
+      renderScanStatus(`Error: ${err.message || "Scan failed."}`);
+    }
+  } finally {
+    isScanningJobs = false;
+    activeJobScanController = null;
+    updateScanButtonsUi();
+  }
+}
+
+function stopVisaJobScan() {
+  if (activeJobScanController) {
+    activeJobScanController.abort();
+  }
+}
+
+async function runActiveTabScan() {
+  if (isScanningJobs) return;
+
+  isScanningJobs = true;
+  activeJobScanController = new AbortController();
+  sourceProgressMap = new Map([
+    ["active_tab", { sourceId: "active_tab", sourceName: "Active Tab", status: "running" }],
+  ]);
+  updateScanButtonsUi();
+  renderScanStatus("Scanning currently active Chrome tab…");
+
+  try {
+    const maxDays = clampMaxAgeDays(els.jobAgeSelect.value || visaSearchPrefs.maxAgeDays);
+    const res = await inspectActiveChromeTab({
+      apiKey: settings.apiKey,
+      model: settings.model,
+      maxAgeDays: maxDays,
+      signal: activeJobScanController.signal,
+      onLog: appendScanLog,
+    });
+    visaJobs = res.allJobs;
+    sourceProgressMap.set("active_tab", {
+      sourceId: "active_tab",
+      sourceName: "Active Tab",
+      status: "done",
+      matchedCount: res.foundCount,
+    });
+    renderScanStatus(
+      `Active tab complete: ${res.foundCount} verified (${res.newlyAdded.length} new) · ${visaJobs.length} total`
+    );
+    renderJobsList();
+  } catch (err) {
+    sourceProgressMap.set("active_tab", {
+      sourceId: "active_tab",
+      sourceName: "Active Tab",
+      status: "error",
+      error: err.message,
+    });
+    appendScanLog({ source: "Active Tab", level: "error", message: err.message });
+    renderScanStatus(err.message || "Active tab scan failed.");
+  } finally {
+    isScanningJobs = false;
+    activeJobScanController = null;
+    updateScanButtonsUi();
+  }
+}
+
+async function handleAddCustomSource() {
+  const raw = els.customSourceInput.value.trim();
+  if (!raw) return;
+  const normalized = normalizeCustomSourceInput(raw);
+  if (!normalized) {
+    appendScanLog({
+      source: "Sources",
+      level: "warn",
+      message: "Enter a valid https:// URL or @handle.",
+    });
+    renderScanStatus("Enter a valid website URL or @social handle.");
+    return;
+  }
+
+  if (customJobSources.some((s) => s.url === normalized.url)) {
+    els.customSourceInput.value = "";
+    return;
+  }
+
+  customJobSources = [normalized, ...customJobSources];
+  await saveCustomJobSources(customJobSources);
+  els.customSourceInput.value = "";
+  renderSourcesPanel();
+}
+
+async function exportFilteredJobs() {
+  const list = getFilteredVisaJobs();
+  if (list.length === 0) return;
+
+  const lines = list.map(
+    (j, idx) =>
+      `${idx + 1}. **${j.title}** — ${j.company} (${j.location}) | Posted: ${
+        j.postedDateDisplay
+      } | Visa: ${(j.visaTypes || []).join(", ")} | Source: ${j.sourceName}\n   Proof: "${
+        j.visaEvidence
+      }"\n   Link: ${j.applyUrl}`
+  );
+
+  await navigator.clipboard.writeText(
+    `# Verified IT Visa-Sponsorship Jobs (<= 15 days)\n\n${lines.join("\n\n")}`
+  );
+  const prev = els.exportJobsBtn.textContent;
+  els.exportJobsBtn.textContent = "Copied!";
+  setTimeout(() => {
+    els.exportJobsBtn.textContent = prev;
+  }, 1400);
+}
+
+function askVoxAboutJobs() {
+  const list = getFilteredVisaJobs().slice(0, 15);
+  switchWorkspace("chat");
+  if (list.length === 0) {
+    sendChatTurn({
+      kind: "text",
+      text: "Inspect job websites, portals, and social media accounts for IT jobs with visa sponsorship posted in the last 15 days, add them to my list, and show me the results.",
+    });
+    return;
+  }
+
+  const compact = list
+    .map(
+      (j, i) =>
+        `${i + 1}. ${j.title} at ${j.company} (${j.location}, posted ${j.postedDateDisplay}, visa: ${j.visaEvidence}, url: ${j.applyUrl})`
+    )
+    .join("\n");
+
+  sendChatTurn({
+    kind: "text",
+    text: `Here are ${list.length} verified IT visa-sponsorship jobs (all <= 15 days old) from my list. Highlight the strongest matches, visa types, and next steps:\n\n${compact}`,
+  });
 }
 
 function renderHistoryList() {
@@ -1055,6 +2039,7 @@ function renderHistoryList() {
       activeConversationId = conv.id;
       await setActiveConversationId(conv.id);
       renderConversation();
+      switchWorkspace("chat");
       closeAllDrawers();
     });
 
@@ -1097,6 +2082,7 @@ async function startNewConversation() {
   }
   stopAnyPlayback();
   hideBanner();
+  switchWorkspace("chat");
 
   const existing = getActiveConversation();
   if (existing && existing.messages.length === 0) {
@@ -1117,6 +2103,10 @@ function wireEvents() {
     settings = await saveSettings({ model: els.quickModelSelect.value });
   });
 
+  els.tabChatBtn.addEventListener("click", () => switchWorkspace("chat"));
+  els.tabJobsBtn.addEventListener("click", () => switchWorkspace("jobs"));
+  els.openJobsWorkspaceBtn?.addEventListener("click", () => switchWorkspace("jobs"));
+
   els.newChatBtn.addEventListener("click", startNewConversation);
   els.settingsBtn.addEventListener("click", openSettingsDrawer);
   els.historyBtn.addEventListener("click", openHistoryDrawer);
@@ -1127,6 +2117,66 @@ function wireEvents() {
   els.composerErrorClose.addEventListener("click", hideBanner);
   els.openMicSetupBtn.addEventListener("click", openPermissionsTab);
   els.settingsMicBtn.addEventListener("click", openPermissionsTab);
+
+  // Visa Jobs Workspace events
+  els.toggleSourcesBtn.addEventListener("click", () => {
+    const isHidden = els.sourcesPanel.classList.toggle("hidden");
+    els.toggleSourcesBtn.setAttribute("aria-expanded", String(!isHidden));
+  });
+
+  els.jobRoleInput.addEventListener("change", async () => {
+    visaSearchPrefs = await saveVisaSearchPrefs({
+      roleQuery: els.jobRoleInput.value.trim(),
+    });
+  });
+
+  els.jobCountrySelect.addEventListener("change", async () => {
+    visaSearchPrefs = await saveVisaSearchPrefs({
+      country: els.jobCountrySelect.value,
+    });
+  });
+
+  els.jobAgeSelect.addEventListener("change", async () => {
+    visaSearchPrefs = await saveVisaSearchPrefs({
+      maxAgeDays: clampMaxAgeDays(els.jobAgeSelect.value),
+    });
+    renderWindowNote();
+    renderJobsList();
+  });
+
+  els.jobRemoteCheck.addEventListener("change", async () => {
+    visaSearchPrefs = await saveVisaSearchPrefs({
+      remoteOnly: els.jobRemoteCheck.checked,
+    });
+  });
+
+  els.addCustomSourceBtn.addEventListener("click", handleAddCustomSource);
+  els.customSourceInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleAddCustomSource();
+    }
+  });
+
+  els.startJobScanBtn.addEventListener("click", startVisaJobScan);
+  els.stopJobScanBtn.addEventListener("click", stopVisaJobScan);
+  els.scanTabBtn.addEventListener("click", runActiveTabScan);
+
+  els.listFilterInput.addEventListener("input", renderJobsList);
+  els.listSourceFilter.addEventListener("change", renderJobsList);
+  els.listSavedOnlyBtn.addEventListener("click", () => {
+    savedOnlyFilter = !savedOnlyFilter;
+    els.listSavedOnlyBtn.classList.toggle("active", savedOnlyFilter);
+    els.listSavedOnlyBtn.textContent = savedOnlyFilter ? "★ Saved" : "☆ Saved";
+    renderJobsList();
+  });
+
+  els.sendJobsToChatBtn.addEventListener("click", askVoxAboutJobs);
+  els.exportJobsBtn.addEventListener("click", exportFilteredJobs);
+  els.clearJobsBtn.addEventListener("click", async () => {
+    visaJobs = await clearVisaJobs();
+    renderJobsList();
+  });
 
   // Inline API Key onboarding
   els.inlineApiKey.addEventListener("keydown", (e) => {
@@ -1207,6 +2257,7 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.altKey && (e.key === "r" || e.key === "R")) {
       e.preventDefault();
+      switchWorkspace("chat");
       if (recorder.isRecording) {
         finishRecordingAndSend();
       } else {
@@ -1278,6 +2329,7 @@ function wireEvents() {
       model: els.settingsModel.value,
       thinkingDepth: getSegmentedActive(els.thinkingSegmented, "fast"),
       autoTranscribe: els.settingsAutoTranscribe.checked,
+      enableJobTools: els.settingsJobTools.checked,
       readAloud: els.settingsReadAloud.value,
       ttsVoice: els.settingsTtsVoice.value,
       theme: getSegmentedActive(els.themeSegmented, "system"),
@@ -1332,12 +2384,28 @@ async function init() {
     activeConversationId = conversations[0].id;
   }
 
+  const jobsState = await loadVisaJobsState();
+  visaJobs = jobsState.jobs;
+  customJobSources = jobsState.customSources;
+  visaSearchPrefs = jobsState.searchPrefs;
+  lastScanMeta = jobsState.lastScanMeta;
+
+  els.jobRoleInput.value = visaSearchPrefs.roleQuery || "";
+  els.jobCountrySelect.value = visaSearchPrefs.country || "";
+  els.jobAgeSelect.value = String(clampMaxAgeDays(visaSearchPrefs.maxAgeDays));
+  els.jobRemoteCheck.checked = Boolean(visaSearchPrefs.remoteOnly);
+
   wireEvents();
   await refreshMicPermission();
   renderConversation();
   updateComposerButtons();
+  renderWindowNote();
+  renderSourcesPanel();
+  renderScanStatus();
+  renderJobsList();
 }
 
 init().catch((err) => {
   console.error("[Vox] Initialization failed:", err);
 });
+
