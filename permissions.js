@@ -14,7 +14,7 @@ function renderGrantedState() {
   els.icon.classList.add("granted");
   els.title.textContent = "Microphone is ready";
   els.subtitle.textContent =
-    "Vox now has permission to listen to your voice from the Chrome Side Panel.";
+    "Vox now has permission to transcribe your voice from the Chrome Side Panel.";
   els.statusPill.textContent = "Microphone Granted";
   els.statusPill.className = "perm-status-pill ok";
   els.grantBtn.classList.add("hidden");

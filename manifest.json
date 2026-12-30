@@ -1,16 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Vox — Voice to Gemini Chatbot",
+  "name": "Vox — Voice Transcriber",
   "short_name": "Vox",
   "version": "1.0.0",
-  "description": "Speak naturally from Chrome's Side Panel and converse with a Gemini-powered AI chatbot.",
+  "description": "Speak naturally from Chrome's Side Panel for instant live speech-to-text transcription in English, Urdu, and 14+ languages—no API key required.",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",
     "storage"
-  ],
-  "host_permissions": [
-    "https://generativelanguage.googleapis.com/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -20,7 +17,7 @@
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "Open Vox Voice Chatbot",
+    "default_title": "Open Vox Voice Transcriber",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -40,7 +37,7 @@
         "default": "Alt+Shift+V",
         "mac": "Alt+Shift+V"
       },
-      "description": "Open Vox Voice Chatbot Side Panel"
+      "description": "Open Vox Voice Transcriber Side Panel"
     }
   }
 }

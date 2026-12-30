@@ -1,5 +1,5 @@
 /**
- * Background service worker for Vox — Voice to Gemini Chatbot.
+ * Background service worker for Vox — Voice Transcriber.
  * Configures toolbar click behavior to open the Chrome Side Panel directly.
  */
 
